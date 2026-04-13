@@ -1,6 +1,7 @@
 from dotenv import load_dotenv
 from pathlib import Path
 import os
+import asyncio
 
 dotenv_path = Path(__file__).parent / '.env'
 load_dotenv(dotenv_path=dotenv_path)
@@ -10,13 +11,12 @@ from llama_index.core import VectorStoreIndex, Settings
 from llama_index.vector_stores.chroma import ChromaVectorStore
 from llama_index.llms.anthropic import Anthropic
 from llama_index.embeddings.huggingface import HuggingFaceEmbedding
-from datasets import Dataset
-from ragas import evaluate
-from ragas.metrics import Faithfulness, AnswerRelevancy, ContextPrecision, ContextRecall
 from ragas.llms import LangchainLLMWrapper
 from ragas.embeddings import LangchainEmbeddingsWrapper
 from langchain_anthropic import ChatAnthropic
 from langchain_huggingface import HuggingFaceEmbeddings
+from ragas.metrics import Faithfulness, AnswerRelevancy, ContextPrecision, ContextRecall
+from ragas.dataset_schema import SingleTurnSample
 
 # Configure LlamaIndex
 Settings.llm = Anthropic(
@@ -85,14 +85,6 @@ for question in questions:
     answers.append(str(response))
     contexts.append([node.text for node in response.source_nodes])
 
-# Build dataset for RAGAS
-data = {
-    "question": questions,
-    "answer": answers,
-    "contexts": contexts,
-    "reference": ground_truths,
-}
-
 # Configure RAGAS
 ragas_llm = LangchainLLMWrapper(ChatAnthropic(model="claude-haiku-4-5-20251001"))
 ragas_embeddings = LangchainEmbeddingsWrapper(HuggingFaceEmbeddings(model_name="BAAI/bge-small-en-v1.5"))
@@ -104,6 +96,22 @@ metrics = [
     ContextRecall(llm=ragas_llm),
 ]
 
-dataset = Dataset.from_dict(data)
-result = evaluate(dataset=dataset, metrics=metrics)
+async def run_evaluation():
+    results = {m.name: [] for m in metrics}
+
+    for i in range(len(questions)):
+        print(f"Evaluating question {i+1}/{len(questions)}...")
+        sample = SingleTurnSample(
+            user_input=questions[i],
+            response=answers[i],
+            retrieved_contexts=contexts[i],
+            reference=ground_truths[i]
+        )
+        for m in metrics:
+            score = await m.single_turn_ascore(sample)
+            results[m.name].append(score)
+
+    return {k: round(sum(v)/len(v), 4) for k, v in results.items()}
+
+result = asyncio.run(run_evaluation())
 print(result)
